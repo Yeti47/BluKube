@@ -1,3 +1,31 @@
+# Playback tools. Bump these to pick up YouTube fixes (yt-dlp especially):
+#   docker build --build-arg YTDLP_VERSION=<release tag> .
+ARG YTDLP_VERSION=2026.12.12
+# yt-dlp needs a JavaScript runtime (Deno 2.3+) to solve YouTube's challenges.
+ARG DENO_VERSION=2.9.9
+# ffmpeg 8.1+ is required for bounded HTTP range requests (-request_size).
+ARG FFMPEG_VERSION=9.1
+
+FROM denoland/deno:bin-${DENO_VERSION} AS deno
+FROM mwader/static-ffmpeg:${FFMPEG_VERSION} AS ffmpeg
+
+# Official standalone yt-dlp build (bundles its YouTube challenge solver),
+# verified against the checksums published with the release.
+FROM mcr.microsoft.com/dotnet/sdk:10.0 AS ytdlp
+ARG YTDLP_VERSION
+ARG TARGETARCH
+RUN set -eu; \
+    case "${TARGETARCH:-amd64}" in \
+      amd64) asset=yt-dlp_linux ;; \
+      arm64) asset=yt-dlp_linux_aarch64 ;; \
+      *) echo "unsupported architecture: ${TARGETARCH}" >&2; exit 1 ;; \
+    esac; \
+    base="https://github.com/yt-dlp/yt-dlp/releases/download/${YTDLP_VERSION}"; \
+    curl -fsSLo /yt-dlp "${base}/${asset}"; \
+    curl -fsSLo /SHA2-256SUMS "${base}/SHA2-256SUMS"; \
+    echo "$(grep " ${asset}\$" /SHA2-256SUMS | cut -d' ' -f1)  /yt-dlp" | sha256sum -c -; \
+    chmod 755 /yt-dlp
+
 FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
 WORKDIR /src
 
@@ -11,52 +39,39 @@ COPY src/BluKube.Server.Tests/BluKube.Server.Tests.csproj src/BluKube.Server.Tes
 RUN dotnet restore src/BluKube.Server/BluKube.Server.csproj \
     && dotnet restore src/BluKube.Server.Tests/BluKube.Server.Tests.csproj
 
-RUN apt-get update && apt-get install -y --no-install-recommends xvfb && apt-get clean && rm -rf /var/lib/apt/lists/*
-
 COPY . .
 RUN dotnet publish src/BluKube.Server/BluKube.Server.csproj -c Release -o /app/publish --no-restore
-# Brave is only installed in the runtime stage, so skip tests that launch it during build.
-RUN dotnet test src/BluKube.Server.Tests/BluKube.Server.Tests.csproj --no-restore --filter "FullyQualifiedName!~BraveMediaPlayerIntegrationTests"
+# Integration tests need yt-dlp, ffmpeg and network access; they run in the
+# integration-test stage instead.
+RUN dotnet test src/BluKube.Server.Tests/BluKube.Server.Tests.csproj --no-restore --filter "Category!=Integration"
+
+# Opt-in: tests against real YouTube with the same tools the server ships.
+#   docker build --target integration-test -t blukube-it . && docker run --rm blukube-it
+FROM build AS integration-test
+COPY --from=deno /deno /usr/local/bin/deno
+COPY --from=ffmpeg /ffmpeg /usr/local/bin/ffmpeg
+COPY --from=ytdlp /yt-dlp /usr/local/bin/yt-dlp
+CMD ["dotnet", "test", "src/BluKube.Server.Tests/BluKube.Server.Tests.csproj", "--no-restore", "--filter", "Category=Integration", "--logger", "console;verbosity=normal"]
 
 FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS runtime
 WORKDIR /app
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates curl gnupg \
-       xvfb xauth dbus-x11 \
-       libnss3 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2 libgbm1 \
-       libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 \
-       libpango-1.0-0 libcairo2 libasound2t64 libpulse0 \
-       pulseaudio pulseaudio-utils \
-    && curl -fsSLo /usr/share/keyrings/brave-browser-archive-keyring.gpg \
-       https://brave-browser-apt-release.s3.brave.com/brave-browser-archive-keyring.gpg \
-    && echo "deb [signed-by=/usr/share/keyrings/brave-browser-archive-keyring.gpg] https://brave-browser-apt-release.s3.brave.com/ stable main" \
-       > /etc/apt/sources.list.d/brave-browser-release.list \
-    && apt-get update \
-    && apt-get install -y --no-install-recommends brave-browser \
+    && apt-get install -y --no-install-recommends ca-certificates curl \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/*
 
-ENV BRAVE_EXECUTABLE_PATH=/usr/bin/brave-browser
+COPY --from=deno /deno /usr/local/bin/deno
+COPY --from=ffmpeg /ffmpeg /usr/local/bin/ffmpeg
+COPY --from=ytdlp /yt-dlp /usr/local/bin/yt-dlp
 
-RUN mkdir -p /etc/brave/policies/managed
-COPY docker/brave-policies.json /etc/brave/policies/managed/blukube.json
-
-RUN useradd --create-home --shell /bin/bash --uid 1001 blukube \
-    && mkdir -p /run/user/1001 \
-    && chown blukube:blukube /run/user/1001 \
-    && chmod 700 /run/user/1001
+RUN useradd --create-home --shell /bin/bash --uid 1001 blukube
 
 COPY --from=build /app/publish ./
-COPY docker/entrypoint.sh /app/entrypoint.sh
 RUN mkdir -p /var/lib/blukube \
-    && chown -R blukube:blukube /app /var/lib/blukube \
-    && chmod +x /app/entrypoint.sh \
-    && chmod -R a+rX /app/.playwright \
-    && chmod a+rx /app/.playwright/node/linux-x64/node
+    && chown -R blukube:blukube /app /var/lib/blukube
 
 USER blukube
-ENV XDG_RUNTIME_DIR=/run/user/1001
 VOLUME /var/lib/blukube
 
 ENV BLUKUBE_BIND=0.0.0.0:8765
@@ -65,4 +80,4 @@ EXPOSE 8765
 HEALTHCHECK --interval=30s --timeout=5s --retries=3 \
     CMD curl -sf http://127.0.0.1:8765/health || exit 1
 
-ENTRYPOINT ["/app/entrypoint.sh"]
+ENTRYPOINT ["dotnet", "BluKube.Server.dll"]

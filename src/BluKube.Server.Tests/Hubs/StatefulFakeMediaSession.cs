@@ -5,10 +5,10 @@ using BluKube.Server.Core.Session;
 namespace BluKube.Server.Tests.Hubs;
 
 /// <summary>
-/// In-memory <see cref="IBrowserSession"/> that actually transitions state,
+/// In-memory <see cref="IMediaSession"/> that actually transitions state,
 /// so hub command tests can assert meaningful return values.
 /// </summary>
-internal sealed class StatefulFakeBrowserSession : IBrowserSession
+internal sealed class StatefulFakeMediaSession : IMediaSession
 {
     private readonly Channel<SessionState> _channel = Channel.CreateUnbounded<SessionState>(
         new UnboundedChannelOptions { SingleReader = false }

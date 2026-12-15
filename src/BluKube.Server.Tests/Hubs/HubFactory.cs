@@ -13,7 +13,7 @@ namespace BluKube.Server.Tests.Hubs;
 /// <summary>
 /// <see cref="WebApplicationFactory{TEntryPoint}"/> used by all hub tests.
 /// Replaces <see cref="ISessionManager"/> with a lightweight in-memory
-/// implementation backed by <see cref="StatefulFakeBrowserSession"/>.
+/// implementation backed by <see cref="StatefulFakeMediaSession"/>.
 /// </summary>
 public sealed class HubFactory : WebApplicationFactory<Program>
 {
@@ -59,26 +59,26 @@ public sealed class HubFactory : WebApplicationFactory<Program>
 
 internal sealed class HubFakeSessionManager : ISessionManager
 {
-    private readonly ConcurrentDictionary<Guid, StatefulFakeBrowserSession> _sessions = new();
+    private readonly ConcurrentDictionary<Guid, StatefulFakeMediaSession> _sessions = new();
     public int MaxSessions { get; set; } = 100;
 
-    public Task<IBrowserSession> CreateSessionAsync(CancellationToken ct = default)
+    public Task<IMediaSession> CreateSessionAsync(CancellationToken ct = default)
     {
         if (_sessions.Count >= MaxSessions)
             throw new InvalidOperationException("Session cap reached.");
-        var s = new StatefulFakeBrowserSession();
+        var s = new StatefulFakeMediaSession();
         _sessions[s.Id] = s;
-        return Task.FromResult<IBrowserSession>(s);
+        return Task.FromResult<IMediaSession>(s);
     }
 
-    public Task<IBrowserSession?> GetSessionAsync(Guid sessionId) =>
-        Task.FromResult<IBrowserSession?>(_sessions.TryGetValue(sessionId, out var s) ? s : null);
+    public Task<IMediaSession?> GetSessionAsync(Guid sessionId) =>
+        Task.FromResult<IMediaSession?>(_sessions.TryGetValue(sessionId, out var s) ? s : null);
 
     public Task<bool> RemoveSessionAsync(Guid sessionId) =>
         Task.FromResult(_sessions.TryRemove(sessionId, out _));
 
-    public Task<IReadOnlyList<IBrowserSession>> ListSessionsAsync() =>
-        Task.FromResult<IReadOnlyList<IBrowserSession>>(
-            _sessions.Values.Cast<IBrowserSession>().ToList()
+    public Task<IReadOnlyList<IMediaSession>> ListSessionsAsync() =>
+        Task.FromResult<IReadOnlyList<IMediaSession>>(
+            _sessions.Values.Cast<IMediaSession>().ToList()
         );
 }

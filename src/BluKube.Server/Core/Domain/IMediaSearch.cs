@@ -1,5 +1,3 @@
-using BluKube.Server.Core.Search;
-
 namespace BluKube.Server.Core.Domain;
 
 /// <summary>

@@ -1,4 +1,4 @@
-BluKube is a self-hosted YouTube audio player with a containerized server, a browser client, and a native terminal client. Playback runs through Brave with Shields enabled for ad-blocking.
+BluKube is a self-hosted YouTube audio player with a containerized server, a browser client, and a native terminal client. The server streams audio with yt-dlp and ffmpeg, so playback is ad-free.
 
 ## Artifacts
 

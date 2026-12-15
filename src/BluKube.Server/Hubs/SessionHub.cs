@@ -103,7 +103,7 @@ public class SessionHub : Hub
         await base.OnDisconnectedAsync(exception);
     }
 
-    private async Task<IBrowserSession> RequireSessionAsync()
+    private async Task<IMediaSession> RequireSessionAsync()
     {
         if (Context.Items.TryGetValue(SessionIdKey, out var raw) && raw is Guid id)
         {

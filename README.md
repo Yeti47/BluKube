@@ -4,7 +4,7 @@ BluKube is a self-hosted YouTube audio player. It lets you run the playback work
 
 Use it when you want a lightweight, private radio-like player without keeping a full YouTube browser tab open on the client machine.
 
-Playback is driven by Brave on the server side, including Brave Shields for built-in ad-blocking.
+The server searches and streams YouTube audio with [yt-dlp](https://github.com/yt-dlp/yt-dlp) and ffmpeg. There is no browser involved, so there are no ads to block either.
 
 BluKube includes a Docker-first server, a native terminal client, and a Blazor web client.
 
@@ -16,8 +16,8 @@ ASP.NET Core server with:
 
 - SignalR hub at `/hubs/session`
 - health endpoints at `/health` and `/alive`
-- session management and browser lifecycle
-- ad-blocking during playback via Brave Shields
+- session management, one independent player per session
+- search and stream resolution via yt-dlp, decoding via ffmpeg
 - bearer-token authentication
 
 By default the server binds to `127.0.0.1:8765` outside development. In the container it is configured to bind to `0.0.0.0:8765`.
@@ -43,20 +43,19 @@ After that it reconnects directly into the terminal view until you log out / cle
 ## How It Works
 
 ```text
-YouTube in Brave -> PulseAudio capture -> Opus stream -> BluKube client
-                       ^                         |
-                       |                         v
-                 Playwright automation <- SignalR commands
+yt-dlp (search, stream URL) -> ffmpeg (decode to PCM) -> volume + Opus, paced -> BluKube client
+          ^                                                                        |
+          +----------------------------- SignalR commands <------------------------+
 ```
 
 More concretely:
 
-1. A client connects to `BluKube.Server`.
-2. The server creates an isolated browser session.
-3. Search/play/pause/seek/volume commands go to the session hub.
-4. The server automates YouTube in Brave with Shields enabled for ad-blocking.
-5. Audio is captured from the browser session and streamed to the client.
-6. State snapshots are streamed alongside audio so the UI stays live.
+1. A client connects to `BluKube.Server` and gets its own session.
+2. Search runs `yt-dlp` against YouTube search and returns the results.
+3. Play asks `yt-dlp` for the video's best audio stream URL.
+4. `ffmpeg` reads that URL and decodes it to PCM.
+5. The server applies volume, encodes Opus frames and releases them at playback speed to the client.
+6. Pause and seek restart `ffmpeg` at the right position; state snapshots are streamed alongside audio so the UI stays live.
 
 ## Releases
 
@@ -159,7 +158,7 @@ Useful commands for the current tree:
 
 ```bash
 dotnet build BluKube.slnx
-set +H && dotnet test BluKube.slnx --filter 'FullyQualifiedName!~BraveMediaPlayerIntegrationTests'
+dotnet test BluKube.slnx --filter 'Category!=Integration'
 dotnet publish src/BluKube.Tui/BluKube.Tui.csproj -c Release -o publish/tui
 docker compose build && BLUKUBE_TOKEN=replace-me docker compose up -d
 ```
@@ -183,6 +182,38 @@ If you want only the server build:
 dotnet build src/BluKube.Server/BluKube.Server.csproj
 ```
 
+Running the server outside Docker needs these on `PATH`:
+
+- `yt-dlp`, plus [Deno](https://deno.com/) 2.3+ which yt-dlp uses for YouTube
+- `ffmpeg` 8.1 or newer (for bounded HTTP range requests). With an older ffmpeg, set `Engine__HttpRequestSize=0`; playback works, but seeking in long videos gets slow.
+
+The integration tests run against real YouTube with the real tools. They skip when the tools are missing. To run them with exactly what the server image ships:
+
+```bash
+docker build --target integration-test -t blukube-it . && docker run --rm blukube-it
+```
+
+## Server Configuration
+
+Engine settings live in the `Engine` section of `appsettings.json` and can be overridden with environment variables (for example `Engine__CookiesFile`):
+
+| Setting               | Default    | Purpose                                                                                          |
+| --------------------- | ---------- | ------------------------------------------------------------------------------------------------ |
+| `YtDlpPath`           | `yt-dlp`   | yt-dlp executable                                                                                |
+| `FfmpegPath`          | `ffmpeg`   | ffmpeg executable                                                                                |
+| `CookiesFile`         | _(none)_   | Netscape cookies file for yt-dlp, for when YouTube asks the server to "confirm you're not a bot" |
+| `YtDlpExtraArguments` | `[]`       | Extra arguments for every yt-dlp call                                                            |
+| `CommandTimeout`      | `00:01:00` | Upper bound for one search or stream lookup                                                      |
+| `HttpRequestSize`     | `1048576`  | Size of ffmpeg's HTTP range requests; `0` disables (needed for ffmpeg older than 8.1)            |
+
+### Keeping yt-dlp current
+
+YouTube changes regularly, and yt-dlp releases fixes quickly. The server image pins tool versions as build arguments. When search or playback starts failing, rebuild with a newer yt-dlp release:
+
+```bash
+docker build --build-arg YTDLP_VERSION=<release tag> -t blukube-server .
+```
+
 ## Authentication
 
 BluKube uses a single bearer token shared by clients.
@@ -197,7 +228,7 @@ Clients do not manage accounts or sessions independently. They simply store the 
 
 ## Project Layout
 
-- [src/BluKube.Server](src/BluKube.Server) - server, browser automation, audio capture, session hub
+- [src/BluKube.Server](src/BluKube.Server) - server, yt-dlp/ffmpeg playback engine, session hub
 - [src/BluKube.Tui](src/BluKube.Tui) - terminal client
 - [src/BluKube.Web](src/BluKube.Web) - Blazor web client
 - [src/BluKube.Contracts](src/BluKube.Contracts) - shared wire contracts
@@ -208,6 +239,6 @@ Clients do not manage accounts or sessions independently. They simply store the 
 
 - The server is designed to be Docker-first.
 - The web client is a remote UI, not a replacement for the server.
-- YouTube behavior changes over time; selectors and player automation may need maintenance.
+- YouTube behavior changes over time; keep yt-dlp up to date (see [Keeping yt-dlp current](#keeping-yt-dlp-current)).
 - This project and its authors are not affiliated with, endorsed by, or associated with YouTube.
 - Use BluKube only in compliance with YouTube's terms of service.

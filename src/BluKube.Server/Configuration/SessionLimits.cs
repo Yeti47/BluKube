@@ -1,8 +1,9 @@
 namespace BluKube.Server.Configuration;
 
 /// <summary>
-/// Server-wide session limits. Each session owns one isolated browser
-/// engine, so these are real resource caps — not just policy knobs.
+/// Server-wide session limits. Each playing session runs its own ffmpeg
+/// decoder and Opus encoder, so these are real resource caps — not just
+/// policy knobs.
 /// </summary>
 public sealed class SessionLimits
 {
@@ -28,7 +29,7 @@ public sealed class SessionLimits
     /// <summary>
     /// How long closing a session may take before the manager stops waiting
     /// for it. The session is already out of the cap by then; this only keeps
-    /// a stuck browser from blocking the sweeper or a hub call forever.
+    /// a stuck player from blocking the sweeper or a hub call forever.
     /// </summary>
     public TimeSpan DisposeTimeout { get; set; } = TimeSpan.FromSeconds(30);
 }
