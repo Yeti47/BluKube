@@ -1,11 +1,11 @@
 namespace BluKube.Server.Core.Session;
 
 /// <summary>
-/// A single user's session. Owns one isolated engine (Display + Browser).
+/// A single user's session. Owns one isolated player.
 /// Commands are typed methods that return the resulting <see cref="SessionState"/>.
 /// Continuous updates (e.g. playback ticks) flow through <see cref="States"/>.
 /// </summary>
-public interface IBrowserSession : IAsyncDisposable
+public interface IMediaSession : IAsyncDisposable
 {
     Guid Id { get; }
 
@@ -34,9 +34,8 @@ public interface IBrowserSession : IAsyncDisposable
     IAsyncEnumerable<SessionState> States(CancellationToken ct = default);
 
     /// <summary>
-    /// Server-streamed Opus packets captured from this session's browser
-    /// audio output. See <see cref="BluKube.Contracts.AudioFormat"/> for the
-    /// expected packet format.
+    /// Server-streamed Opus packets of whatever this session is playing.
+    /// See <see cref="BluKube.Contracts.AudioFormat"/> for the packet format.
     /// </summary>
     IAsyncEnumerable<byte[]> AudioFrames(CancellationToken ct = default);
 }

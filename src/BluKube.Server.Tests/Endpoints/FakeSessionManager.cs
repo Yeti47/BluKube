@@ -5,37 +5,37 @@ namespace BluKube.Server.Tests.Endpoints;
 
 /// <summary>
 /// Lightweight in-memory <see cref="ISessionManager"/> for REST tests:
-/// no Brave, no Xvfb, just a dictionary of <see cref="FakeBrowserSession"/>.
+/// no real players, just a dictionary of <see cref="FakeMediaSession"/>.
 /// </summary>
 internal sealed class FakeSessionManager : ISessionManager
 {
-    private readonly ConcurrentDictionary<Guid, FakeBrowserSession> _sessions = new();
+    private readonly ConcurrentDictionary<Guid, FakeMediaSession> _sessions = new();
     public int MaxSessions { get; set; } = 4;
 
-    public Task<IBrowserSession> CreateSessionAsync(CancellationToken cancellationToken = default)
+    public Task<IMediaSession> CreateSessionAsync(CancellationToken cancellationToken = default)
     {
         if (_sessions.Count >= MaxSessions)
         {
             throw new InvalidOperationException("Session cap reached.");
         }
-        var s = new FakeBrowserSession();
+        var s = new FakeMediaSession();
         _sessions[s.Id] = s;
-        return Task.FromResult<IBrowserSession>(s);
+        return Task.FromResult<IMediaSession>(s);
     }
 
-    public Task<IBrowserSession?> GetSessionAsync(Guid sessionId) =>
-        Task.FromResult<IBrowserSession?>(_sessions.TryGetValue(sessionId, out var s) ? s : null);
+    public Task<IMediaSession?> GetSessionAsync(Guid sessionId) =>
+        Task.FromResult<IMediaSession?>(_sessions.TryGetValue(sessionId, out var s) ? s : null);
 
     public Task<bool> RemoveSessionAsync(Guid sessionId) =>
         Task.FromResult(_sessions.TryRemove(sessionId, out _));
 
-    public Task<IReadOnlyList<IBrowserSession>> ListSessionsAsync() =>
-        Task.FromResult<IReadOnlyList<IBrowserSession>>(
-            _sessions.Values.Cast<IBrowserSession>().ToList()
+    public Task<IReadOnlyList<IMediaSession>> ListSessionsAsync() =>
+        Task.FromResult<IReadOnlyList<IMediaSession>>(
+            _sessions.Values.Cast<IMediaSession>().ToList()
         );
 }
 
-internal sealed class FakeBrowserSession : IBrowserSession
+internal sealed class FakeMediaSession : IMediaSession
 {
     public Guid Id { get; } = Guid.NewGuid();
     public SessionState Current { get; private set; } = new IdleState();

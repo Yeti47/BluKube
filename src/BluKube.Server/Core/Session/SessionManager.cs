@@ -1,44 +1,39 @@
 using System.Collections.Concurrent;
 using BluKube.Server.Configuration;
 using BluKube.Server.Core.Domain;
-using BluKube.Server.Core.Engine.Audio;
-using BluKube.Server.Core.Engine.Browser;
-using BluKube.Server.Core.Engine.Display;
+using BluKube.Server.Core.Playback;
 using Microsoft.Extensions.Options;
 
 namespace BluKube.Server.Core.Session;
 
 public sealed class SessionManager : ISessionManager, IAsyncDisposable
 {
-    private readonly IDisplayFactory _displayFactory;
-    private readonly IYouTubeBrowserLauncher _browserLauncher;
-    private readonly IAudioOutputDeviceFactory _audioFactory;
+    private readonly IMediaPlayerFactory _playerFactory;
+    private readonly IMediaSearch _search;
     private readonly ILogger<SessionManager> _logger;
     private readonly TimeProvider _clock;
     private readonly SessionLimits _options;
-    private readonly ConcurrentDictionary<Guid, BrowserSession> _sessions = new();
+    private readonly ConcurrentDictionary<Guid, MediaSession> _sessions = new();
     private readonly CancellationTokenSource _disposeCts = new();
     private readonly Task _sweeper;
 
     public SessionManager(
-        IDisplayFactory displayFactory,
-        IYouTubeBrowserLauncher browserLauncher,
-        IAudioOutputDeviceFactory audioFactory,
+        IMediaPlayerFactory playerFactory,
+        IMediaSearch search,
         IOptions<SessionLimits> options,
         ILogger<SessionManager> logger,
         TimeProvider? clock = null
     )
     {
-        _displayFactory = displayFactory;
-        _browserLauncher = browserLauncher;
-        _audioFactory = audioFactory;
+        _playerFactory = playerFactory;
+        _search = search;
         _options = options.Value;
         _logger = logger;
         _clock = clock ?? TimeProvider.System;
         _sweeper = Task.Run(SweepLoopAsync);
     }
 
-    public async Task<IBrowserSession> CreateSessionAsync(
+    public async Task<IMediaSession> CreateSessionAsync(
         CancellationToken cancellationToken = default
     )
     {
@@ -49,79 +44,32 @@ public sealed class SessionManager : ISessionManager, IAsyncDisposable
             );
         }
 
-        IDisplay? display = null;
-        IAudioOutputDevice? audio = null;
-        IYouTubeBrowser? browser = null;
+        // Players are cheap to create: no process runs until something plays.
+        var session = new MediaSession(_playerFactory.Create(), _search);
 
-        try
+        if (!_sessions.TryAdd(session.Id, session))
         {
-            display = await _displayFactory.CreateAsync(cancellationToken);
-            audio = await _audioFactory.CreateAsync(cancellationToken);
-            browser = await _browserLauncher.LaunchAsync(
-                display,
-                audio.SinkName,
-                cancellationToken
+            await session.DisposeAsync();
+            throw new InvalidOperationException("Failed to add session to manager");
+        }
+
+        // Re-check cap under contention; if we slipped over, drop this one.
+        if (_sessions.Count > _options.MaxSessions)
+        {
+            _sessions.TryRemove(session.Id, out _);
+            await session.DisposeAsync();
+            throw new InvalidOperationException(
+                $"Session cap reached ({_options.MaxSessions}). Close an existing session and retry."
             );
-
-            var player = new BraveMediaPlayer(display, browser);
-            display = null;
-            browser = null;
-
-            var session = new BrowserSession(player, player, audio);
-            audio = null;
-
-            if (!_sessions.TryAdd(session.Id, session))
-            {
-                await session.DisposeAsync();
-                throw new InvalidOperationException("Failed to add session to manager");
-            }
-
-            // Re-check cap under contention; if we slipped over, drop this one.
-            if (_sessions.Count > _options.MaxSessions)
-            {
-                _sessions.TryRemove(session.Id, out _);
-                await session.DisposeAsync();
-                throw new InvalidOperationException(
-                    $"Session cap reached ({_options.MaxSessions}). Close an existing session and retry."
-                );
-            }
-
-            return session;
         }
-        catch
-        {
-            if (browser is not null)
-            {
-                try
-                {
-                    await browser.DisposeAsync();
-                }
-                catch { }
-            }
-            if (audio is not null)
-            {
-                try
-                {
-                    await audio.DisposeAsync();
-                }
-                catch { }
-            }
-            if (display is not null)
-            {
-                try
-                {
-                    await display.DisposeAsync();
-                }
-                catch { }
-            }
-            throw;
-        }
+
+        return session;
     }
 
-    public Task<IBrowserSession?> GetSessionAsync(Guid sessionId)
+    public Task<IMediaSession?> GetSessionAsync(Guid sessionId)
     {
         _sessions.TryGetValue(sessionId, out var session);
-        return Task.FromResult<IBrowserSession?>(session);
+        return Task.FromResult<IMediaSession?>(session);
     }
 
     public async Task<bool> RemoveSessionAsync(Guid sessionId)
@@ -134,10 +82,10 @@ public sealed class SessionManager : ISessionManager, IAsyncDisposable
         return false;
     }
 
-    // A wedged browser must never block the caller (the idle sweeper or a hub
+    // A wedged player must never block the caller (the idle sweeper or a hub
     // call) indefinitely: one hung dispose used to stop the sweeper for good,
     // so idle sessions piled up until the cap rejected every new client.
-    private async Task DisposeBoundedAsync(IBrowserSession session)
+    private async Task DisposeBoundedAsync(IMediaSession session)
     {
         var dispose = session.DisposeAsync().AsTask();
         try
@@ -169,10 +117,10 @@ public sealed class SessionManager : ISessionManager, IAsyncDisposable
         }
     }
 
-    public Task<IReadOnlyList<IBrowserSession>> ListSessionsAsync()
+    public Task<IReadOnlyList<IMediaSession>> ListSessionsAsync()
     {
-        return Task.FromResult<IReadOnlyList<IBrowserSession>>(
-            _sessions.Values.Cast<IBrowserSession>().ToList()
+        return Task.FromResult<IReadOnlyList<IMediaSession>>(
+            _sessions.Values.Cast<IMediaSession>().ToList()
         );
     }
 
@@ -203,7 +151,7 @@ public sealed class SessionManager : ISessionManager, IAsyncDisposable
     private async Task SweepOnceAsync()
     {
         var cutoff = _clock.GetUtcNow() - _options.IdleTimeout;
-        var reaped = new List<IBrowserSession>();
+        var reaped = new List<IMediaSession>();
         foreach (var (id, session) in _sessions)
         {
             if (session.LastActivityAt > cutoff)

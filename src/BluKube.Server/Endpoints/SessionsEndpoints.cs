@@ -65,6 +65,6 @@ public static class SessionsEndpoints
 
     public sealed record SessionSummary(Guid Id, DateTimeOffset LastActivityAt)
     {
-        public static SessionSummary From(IBrowserSession s) => new(s.Id, s.LastActivityAt);
+        public static SessionSummary From(IMediaSession s) => new(s.Id, s.LastActivityAt);
     }
 }

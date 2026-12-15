@@ -1,7 +1,6 @@
 using BluKube.Server.Configuration;
-using BluKube.Server.Core.Engine.Audio;
-using BluKube.Server.Core.Engine.Browser;
-using BluKube.Server.Core.Engine.Display;
+using BluKube.Server.Core.Domain;
+using BluKube.Server.Core.Playback;
 using BluKube.Server.Core.Session;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
@@ -12,42 +11,59 @@ namespace BluKube.Server.Tests.Core.Session;
 public sealed class SessionManagerTests
 {
     [Fact]
-    public async Task CreateSession_WhenBrowserLaunchFails_DisposesDisplayAndAudio()
+    public async Task CreateSession_GivesEachSessionItsOwnPlayer()
     {
-        var displayFactory = new FakeDisplayFactory();
-        var audioFactory = new FakeAudioFactory();
-        var browserLauncher = new ThrowingBrowserLauncher();
-        await using var manager = CreateManager(displayFactory, browserLauncher, audioFactory);
+        var factory = new FakePlayerFactory();
+        await using var manager = CreateManager(factory);
 
-        await Assert.ThrowsAsync<InvalidOperationException>(() => manager.CreateSessionAsync());
+        var a = await manager.CreateSessionAsync();
+        var b = await manager.CreateSessionAsync();
 
-        Assert.True(displayFactory.Display.Disposed);
-        Assert.True(audioFactory.Audio.Disposed);
-        Assert.Equal(audioFactory.Audio.SinkName, browserLauncher.PulseSink);
+        Assert.NotEqual(a.Id, b.Id);
+        Assert.Equal(2, factory.Created.Count);
+        Assert.NotSame(factory.Created[0], factory.Created[1]);
     }
 
     [Fact]
-    public async Task CreateSession_WhenAudioCreationFails_DisposesDisplayAndDoesNotLaunchBrowser()
+    public async Task CreateSession_RejectsBeyondCap_AndDisposesNothingExisting()
     {
-        var displayFactory = new FakeDisplayFactory();
-        var audioFactory = new FakeAudioFactory { ThrowOnCreate = true };
-        var browserLauncher = new ThrowingBrowserLauncher();
-        await using var manager = CreateManager(displayFactory, browserLauncher, audioFactory);
+        var factory = new FakePlayerFactory();
+        await using var manager = CreateManager(
+            factory,
+            new SessionLimits
+            {
+                MaxSessions = 1,
+                IdleTimeout = TimeSpan.FromHours(1),
+                SweepInterval = TimeSpan.FromHours(1),
+            }
+        );
+
+        await manager.CreateSessionAsync();
 
         await Assert.ThrowsAsync<InvalidOperationException>(() => manager.CreateSessionAsync());
+        Assert.Single(await manager.ListSessionsAsync());
+        Assert.False(factory.Created[0].Disposed);
+    }
 
-        Assert.True(displayFactory.Display.Disposed);
-        Assert.False(browserLauncher.WasCalled);
+    [Fact]
+    public async Task RemoveSession_DisposesItsPlayer()
+    {
+        var factory = new FakePlayerFactory();
+        await using var manager = CreateManager(factory);
+        var session = await manager.CreateSessionAsync();
+
+        Assert.True(await manager.RemoveSessionAsync(session.Id));
+
+        Assert.True(factory.Created[0].Disposed);
+        Assert.Empty(await manager.ListSessionsAsync());
     }
 
     [Fact]
     public async Task Sweeper_KeepsReapingIdleSessions_WhenDisposeHangs()
     {
-        var audioFactory = new HangingAudioFactory();
+        var factory = new FakePlayerFactory { HangOnDispose = true };
         await using var manager = CreateManager(
-            new FakeDisplayFactory(),
-            new FakeBrowserLauncher(),
-            audioFactory,
+            factory,
             new SessionLimits
             {
                 MaxSessions = 4,
@@ -67,16 +83,14 @@ public sealed class SessionManagerTests
         // The sweeper must still be alive for sessions created afterwards.
         await CreateIgnoringCapRaceAsync(manager);
         await WaitUntilAsync(async () => (await manager.ListSessionsAsync()).Count == 0);
-        Assert.Equal(4, audioFactory.Created);
+        Assert.Equal(4, factory.Created.Count);
     }
 
     [Fact]
     public async Task RemoveSession_Returns_WhenDisposeHangs()
     {
         await using var manager = CreateManager(
-            new FakeDisplayFactory(),
-            new FakeBrowserLauncher(),
-            new HangingAudioFactory(),
+            new FakePlayerFactory { HangOnDispose = true },
             new SessionLimits
             {
                 MaxSessions = 4,
@@ -119,15 +133,12 @@ public sealed class SessionManagerTests
     }
 
     private static SessionManager CreateManager(
-        IDisplayFactory displayFactory,
-        IYouTubeBrowserLauncher browserLauncher,
-        IAudioOutputDeviceFactory audioFactory,
+        FakePlayerFactory factory,
         SessionLimits? limits = null
     ) =>
         new(
-            displayFactory,
-            browserLauncher,
-            audioFactory,
+            factory,
+            new FakeMediaPlayer(),
             Options.Create(
                 limits
                     ?? new SessionLimits
@@ -140,123 +151,26 @@ public sealed class SessionManagerTests
             NullLogger<SessionManager>.Instance
         );
 
-    private sealed class HangingAudioFactory : IAudioOutputDeviceFactory
+    private sealed class FakePlayerFactory : IMediaPlayerFactory
     {
-        private int _created;
-        public int Created => Volatile.Read(ref _created);
+        private readonly List<FakeMediaPlayer> _created = new();
+        public bool HangOnDispose { get; init; }
 
-        public Task<IAudioOutputDevice> CreateAsync(CancellationToken ct)
+        public IReadOnlyList<FakeMediaPlayer> Created
         {
-            Interlocked.Increment(ref _created);
-            return Task.FromResult<IAudioOutputDevice>(new HangingAudio());
-        }
-    }
-
-    private sealed class HangingAudio : IAudioOutputDevice
-    {
-        public string SinkName => "hanging-sink";
-
-        public async IAsyncEnumerable<byte[]> StreamOpusAsync(
-            [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct
-        )
-        {
-            await Task.CompletedTask;
-            yield break;
-        }
-
-        public ValueTask DisposeAsync() => new(new TaskCompletionSource().Task);
-    }
-
-    private sealed class FakeBrowserLauncher : IYouTubeBrowserLauncher
-    {
-        public Task<IYouTubeBrowser> LaunchAsync(
-            IDisplay display,
-            string? pulseSink,
-            CancellationToken cancellationToken
-        ) => Task.FromResult<IYouTubeBrowser>(new FakeBrowser());
-    }
-
-    private sealed class FakeBrowser : IYouTubeBrowser
-    {
-        public Task<ISearchPage> OpenSearchAsync(string query, int limit, CancellationToken ct) =>
-            throw new NotSupportedException();
-
-        public Task<IWatchPage> OpenWatchAsync(string videoId, CancellationToken ct) =>
-            throw new NotSupportedException();
-
-        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
-    }
-
-    private sealed class FakeDisplayFactory : IDisplayFactory
-    {
-        public FakeDisplay Display { get; } = new();
-
-        public Task<IDisplay> CreateAsync(CancellationToken cancellationToken) =>
-            Task.FromResult<IDisplay>(Display);
-    }
-
-    private sealed class FakeDisplay : IDisplay
-    {
-        public string DisplayValue => ":123";
-        public bool Disposed { get; private set; }
-
-        public ValueTask DisposeAsync()
-        {
-            Disposed = true;
-            return ValueTask.CompletedTask;
-        }
-    }
-
-    private sealed class FakeAudioFactory : IAudioOutputDeviceFactory
-    {
-        public FakeAudio Audio { get; } = new();
-        public bool ThrowOnCreate { get; init; }
-
-        public Task<IAudioOutputDevice> CreateAsync(CancellationToken ct)
-        {
-            if (ThrowOnCreate)
+            get
             {
-                throw new InvalidOperationException("audio failed");
+                lock (_created)
+                    return _created.ToList();
             }
-
-            return Task.FromResult<IAudioOutputDevice>(Audio);
-        }
-    }
-
-    private sealed class FakeAudio : IAudioOutputDevice
-    {
-        public string SinkName => "fake-sink";
-        public bool Disposed { get; private set; }
-
-        public async IAsyncEnumerable<byte[]> StreamOpusAsync(
-            [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct
-        )
-        {
-            await Task.CompletedTask;
-            yield break;
         }
 
-        public ValueTask DisposeAsync()
+        public IMediaPlayer Create()
         {
-            Disposed = true;
-            return ValueTask.CompletedTask;
-        }
-    }
-
-    private sealed class ThrowingBrowserLauncher : IYouTubeBrowserLauncher
-    {
-        public bool WasCalled { get; private set; }
-        public string? PulseSink { get; private set; }
-
-        public Task<IYouTubeBrowser> LaunchAsync(
-            IDisplay display,
-            string? pulseSink,
-            CancellationToken cancellationToken
-        )
-        {
-            WasCalled = true;
-            PulseSink = pulseSink;
-            throw new InvalidOperationException("browser failed");
+            var player = new FakeMediaPlayer { HangOnDispose = HangOnDispose };
+            lock (_created)
+                _created.Add(player);
+            return player;
         }
     }
 }

@@ -1,6 +1,5 @@
 using System.Threading.Channels;
 using BluKube.Server.Core.Domain;
-using BluKube.Server.Core.Search;
 
 namespace BluKube.Server.Tests.Core.Session;
 
@@ -96,11 +95,25 @@ internal sealed class FakeMediaPlayer : IMediaPlayer, IMediaSearch
         }
     }
 
+    public async IAsyncEnumerable<byte[]> AudioPackets(
+        [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct
+    )
+    {
+        foreach (var packet in AudioToEmit)
+            yield return packet;
+        await Task.CompletedTask;
+    }
+
+    public List<byte[]> AudioToEmit { get; } = new();
+
+    /// <summary>Simulates a player whose teardown never finishes.</summary>
+    public bool HangOnDispose { get; init; }
+
     public ValueTask DisposeAsync()
     {
         Disposed = true;
         _events.Writer.TryComplete();
-        return ValueTask.CompletedTask;
+        return HangOnDispose ? new(new TaskCompletionSource().Task) : ValueTask.CompletedTask;
     }
 
     private void ThrowIfPending()

@@ -1,17 +1,16 @@
 using BluKube.Server.Core.Domain;
-using BluKube.Server.Core.Search;
 using BluKube.Server.Core.Session;
 
 namespace BluKube.Server.Tests.Core.Session;
 
 [Trait("Category", "Unit")]
-public sealed class BrowserSessionTests
+public sealed class MediaSessionTests
 {
     [Fact]
     public void NewSession_StartsIdle()
     {
         var fake = new FakeMediaPlayer();
-        var session = new BrowserSession(fake, fake);
+        var session = new MediaSession(fake, fake);
 
         Assert.IsType<IdleState>(session.Current);
         Assert.NotEqual(Guid.Empty, session.Id);
@@ -27,14 +26,15 @@ public sealed class BrowserSessionTests
                 new MediaItem("Hello", "Adele", "https://x/y", TimeSpan.FromMinutes(4)),
             },
         };
-        var session = new BrowserSession(fake, fake);
+        var session = new MediaSession(fake, fake);
 
         var result = await session.SearchAsync("hello", 5);
 
         var search = Assert.IsType<SearchResultsState>(result);
         Assert.Equal("hello", search.Query);
         Assert.Single(search.Items);
-        Assert.Equal("search:hello:5", Assert.Single(fake.Commands));
+        // Searching stops whatever was playing so ticks don't clobber the results.
+        Assert.Equal(["stop", "search:hello:5"], fake.Commands);
         Assert.Same(result, session.Current);
     }
 
@@ -51,7 +51,7 @@ public sealed class BrowserSessionTests
                 0.8f
             ),
         };
-        var session = new BrowserSession(fake, fake);
+        var session = new MediaSession(fake, fake);
 
         var result = await session.PlayAsync("abc");
 
@@ -65,7 +65,7 @@ public sealed class BrowserSessionTests
     public async Task FailingCommand_ProducesErrorState_WithPreviousPreserved()
     {
         var fake = new FakeMediaPlayer();
-        var session = new BrowserSession(fake, fake);
+        var session = new MediaSession(fake, fake);
         var idleSnapshot = session.Current;
 
         fake.ThrowOnNext = new InvalidOperationException("boom");
@@ -81,7 +81,7 @@ public sealed class BrowserSessionTests
     public async Task States_YieldsCurrentImmediately_AndSubsequentUpdates()
     {
         var fake = new FakeMediaPlayer();
-        var session = new BrowserSession(fake, fake);
+        var session = new MediaSession(fake, fake);
 
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         var enumerator = session.States(cts.Token).GetAsyncEnumerator(cts.Token);
@@ -101,7 +101,7 @@ public sealed class BrowserSessionTests
     public async Task PlayerEvent_FlowsAsPlaybackState()
     {
         var fake = new FakeMediaPlayer();
-        var session = new BrowserSession(fake, fake);
+        var session = new MediaSession(fake, fake);
 
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         var enumerator = session.States(cts.Token).GetAsyncEnumerator(cts.Token);
@@ -133,7 +133,7 @@ public sealed class BrowserSessionTests
     public async Task PlayerFailure_FlowsAsErrorState()
     {
         var fake = new FakeMediaPlayer();
-        var session = new BrowserSession(fake, fake);
+        var session = new MediaSession(fake, fake);
 
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         var enumerator = session.States(cts.Token).GetAsyncEnumerator(cts.Token);
@@ -153,7 +153,7 @@ public sealed class BrowserSessionTests
     public async Task DisposeAsync_DisposesPlayer()
     {
         var fake = new FakeMediaPlayer();
-        var session = new BrowserSession(fake, fake);
+        var session = new MediaSession(fake, fake);
 
         await session.DisposeAsync();
 
@@ -164,7 +164,7 @@ public sealed class BrowserSessionTests
     public async Task LastActivityAt_AdvancesOnCommand()
     {
         var fake = new FakeMediaPlayer();
-        var session = new BrowserSession(fake, fake);
+        var session = new MediaSession(fake, fake);
         var before = session.LastActivityAt;
 
         await Task.Delay(15);
@@ -177,7 +177,7 @@ public sealed class BrowserSessionTests
     public async Task LastActivityAt_StaysCurrent_WhileStateStreamIsOpen()
     {
         var fake = new FakeMediaPlayer();
-        var session = new BrowserSession(fake, fake);
+        var session = new MediaSession(fake, fake);
 
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         var enumerator = session.States(cts.Token).GetAsyncEnumerator(cts.Token);
@@ -193,5 +193,26 @@ public sealed class BrowserSessionTests
 
         await Task.Delay(50);
         Assert.Equal(afterDetach, session.LastActivityAt);
+    }
+
+    [Fact]
+    public async Task AudioFrames_StreamsPlayerAudio()
+    {
+        var fake = new FakeMediaPlayer();
+        fake.AudioToEmit.Add([1, 2]);
+        fake.AudioToEmit.Add([3]);
+        var session = new MediaSession(fake, fake);
+
+        var packets = new List<byte[]>();
+        await foreach (var p in session.AudioFrames())
+            packets.Add(p);
+
+        Assert.Equal(
+            [
+                [1, 2],
+                [3],
+            ],
+            packets
+        );
     }
 }

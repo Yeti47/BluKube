@@ -2,7 +2,6 @@ using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
 using System.Threading.Channels;
 using BluKube.Server.Core.Domain;
-using BluKube.Server.Core.Engine.Audio;
 
 namespace BluKube.Server.Core.Session;
 
@@ -12,11 +11,10 @@ namespace BluKube.Server.Core.Session;
 /// number of subscribers. All engine work is delegated to the injected
 /// <see cref="IMediaPlayer"/> and <see cref="IMediaSearch"/>.
 /// </summary>
-public sealed class BrowserSession : IBrowserSession
+public sealed class MediaSession : IMediaSession
 {
     private readonly IMediaPlayer _player;
     private readonly IMediaSearch _search;
-    private readonly IAudioOutputDevice? _audio;
     private readonly CancellationTokenSource _disposeCts = new();
     private readonly ConcurrentDictionary<Guid, Channel<SessionState>> _subscribers = new();
     private readonly object _stateLock = new();
@@ -46,15 +44,10 @@ public sealed class BrowserSession : IBrowserSession
             ? DateTimeOffset.UtcNow
             : new(Interlocked.Read(ref _lastActivityTicks), TimeSpan.Zero);
 
-    public BrowserSession(
-        IMediaPlayer player,
-        IMediaSearch search,
-        IAudioOutputDevice? audio = null
-    )
+    public MediaSession(IMediaPlayer player, IMediaSearch search)
     {
         _player = player;
         _search = search;
-        _audio = audio;
         _eventPump = Task.Run(PumpPlayerEventsAsync);
     }
 
@@ -67,6 +60,9 @@ public sealed class BrowserSession : IBrowserSession
             "search_failed",
             async linkedCt =>
             {
+                // Results replace the player view, and position ticks from a
+                // still-running track would immediately overwrite them.
+                await _player.StopAsync(linkedCt);
                 var results = await _search.SearchAsync(query, limit, linkedCt);
                 return (SessionState)new SearchResultsState(query, results);
             },
@@ -158,11 +154,6 @@ public sealed class BrowserSession : IBrowserSession
         [EnumeratorCancellation] CancellationToken ct = default
     )
     {
-        if (_audio is null)
-        {
-            throw new InvalidOperationException("Audio output is not configured for this session.");
-        }
-
         BeginStream();
         try
         {
@@ -170,7 +161,7 @@ public sealed class BrowserSession : IBrowserSession
                 ct,
                 _disposeCts.Token
             );
-            await foreach (var packet in _audio.StreamOpusAsync(linked.Token))
+            await foreach (var packet in _player.AudioPackets(linked.Token))
             {
                 yield return packet;
             }
@@ -295,14 +286,6 @@ public sealed class BrowserSession : IBrowserSession
             await _player.DisposeAsync();
         }
         catch { }
-        if (_audio is not null)
-        {
-            try
-            {
-                await _audio.DisposeAsync();
-            }
-            catch { }
-        }
 
         _disposeCts.Dispose();
     }
